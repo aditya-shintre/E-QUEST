@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
@@ -15,16 +16,16 @@ class SimpleMLP(nn.Module):
     """
     A simple Multi-Layer Perceptron (MLP) for binary classification.
     """
-    def __init__(self, input_size=3, hidden_size=32):
+    def __init__(self, input_size=3, hidden_size=64):
         super(SimpleMLP, self).__init__()
         self.network = nn.Sequential(
             nn.Linear(input_size, hidden_size),
             nn.ReLU(),
             nn.Linear(hidden_size, hidden_size),
             nn.ReLU(),
-            nn.Linear(hidden_size, 1),
-            nn.Sigmoid()
+            nn.Linear(hidden_size, 1)
         )
+
 
     def forward(self, x):
         return self.network(x)
@@ -52,6 +53,21 @@ class ClassicalMLP(BaseAlgorithm):
         df = pd.read_csv(self.dataset_path)
         X = df[['delta_r', 'delta_phi', 'delta_z']].values
         y = df['label'].values
+        
+        pos = np.sum(y == 1)
+        neg = np.sum(y == 0)
+
+        # Avoid divide-by-zero
+        if pos == 0:
+            pos_weight_value = 1.0
+        else:
+            pos_weight_value = neg / pos
+
+        self.pos_weight_tensor = torch.tensor([pos_weight_value], dtype=torch.float32).to(self.device)
+
+        print(f"  -> Class distribution: pos={pos}, neg={neg}, pos_weight={pos_weight_value:.2f}")
+
+
         X_train, X_val, y_train, y_val = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
         self.X_train_tensor = torch.tensor(X_train, dtype=torch.float32)
         self.y_train_tensor = torch.tensor(y_train, dtype=torch.float32).view(-1, 1)
@@ -68,7 +84,6 @@ class ClassicalMLP(BaseAlgorithm):
                 train_dataset, batch_size=self.batch_size, shuffle=True,
                 num_workers=4, pin_memory=True
             )
-            criterion = nn.BCELoss()
             optimizer = optim.Adam(self.model.parameters(), lr=self.learning_rate)
             
             # --- PRECISE GPU TIME MEASUREMENT ---
@@ -92,7 +107,9 @@ class ClassicalMLP(BaseAlgorithm):
                     
                     # Computation
                     outputs = self.model(features)
+                    criterion = nn.BCEWithLogitsLoss(pos_weight=self.pos_weight_tensor)
                     loss = criterion(outputs, labels)
+
                     optimizer.zero_grad()
                     loss.backward()
                     optimizer.step()
@@ -116,8 +133,9 @@ class ClassicalMLP(BaseAlgorithm):
         X_val_device = self.X_val_tensor.to(self.device)
         with torch.no_grad():
             # Get the raw probability predictions from the model
-            predictions_proba = self.model(X_val_device).cpu().numpy()
-        
+            logits = self.model(X_val_device).cpu().numpy()
+            predictions_proba = 1 / (1 + np.exp(-logits))
+
         # Convert probabilities to binary predictions (0 or 1) using a 0.5 threshold
         predictions_binary = (predictions_proba > 0.5).astype(int)
         
